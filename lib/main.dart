@@ -1,8 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:camera/camera.dart';
 import 'package:geolocator/geolocator.dart';
-import 'package:permission_handler/permission_handler.dart';
+import 'package:intl/intl.dart';
 import 'dart:typed_data';
+import 'dart:io';
+import 'src/database_helper.dart';
+import 'src/nominatim_service.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -47,7 +50,10 @@ class _LoginScreenState extends State<LoginScreen> {
       Navigator.pushReplacement(
         context,
         MaterialPageRoute(
-          builder: (context) => LandingScreen(cameras: widget.cameras),
+          builder: (context) => CombinedScreen(
+            cameras: widget.cameras,
+            username: _usernameController.text,
+          ),
         ),
       );
     }
@@ -142,312 +148,11 @@ class _LoginScreenState extends State<LoginScreen> {
   }
 }
 
-class LandingScreen extends StatefulWidget {
-  final List<CameraDescription> cameras;
-  
-  const LandingScreen({super.key, required this.cameras});
-
-  @override
-  State<LandingScreen> createState() => _LandingScreenState();
-}
-
-class _LandingScreenState extends State<LandingScreen> {
-  int _selectedIndex = 0;
-
-  @override
-  Widget build(BuildContext context) {
-    final screens = [
-      CameraScreen(camera: widget.cameras.first),
-      const LocationScreen(),
-      CombinedScreen(camera: widget.cameras.first),
-    ];
-
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('Camera & Location App'),
-        backgroundColor: Colors.blue,
-        foregroundColor: Colors.white,
-      ),
-      body: screens[_selectedIndex],
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: _selectedIndex,
-        onDestinationSelected: (index) {
-          setState(() {
-            _selectedIndex = index;
-          });
-        },
-        destinations: const [
-          NavigationDestination(
-            icon: Icon(Icons.camera_alt),
-            label: 'Camera',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.location_on),
-            label: 'Location',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.photo_camera),
-            label: 'Combined',
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class CameraScreen extends StatefulWidget {
-  final CameraDescription camera;
-  
-  const CameraScreen({super.key, required this.camera});
-
-  @override
-  State<CameraScreen> createState() => _CameraScreenState();
-}
-
-class _CameraScreenState extends State<CameraScreen> {
-  late CameraController _controller;
-  late Future<void> _initializeControllerFuture;
-  XFile? _capturedImage;
-  Uint8List? _capturedImageBytes;
-
-  @override
-  void initState() {
-    super.initState();
-    _initializeControllerFuture = _ensureCameraPermissionAndInit();
-  }
-
-  Future<void> _ensureCameraPermissionAndInit() async {
-    final status = await Permission.camera.request();
-    if (status != PermissionStatus.granted) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Camera permission is required')),
-        );
-      }
-      return;
-    }
-    _controller = CameraController(widget.camera, ResolutionPreset.medium);
-    await _controller.initialize();
-  }
-
-  Future<void> _takePicture() async {
-    try {
-      await _initializeControllerFuture;
-      final image = await _controller.takePicture();
-      final bytes = await image.readAsBytes();
-      setState(() {
-        _capturedImage = image;
-        _capturedImageBytes = bytes;
-      });
-    } catch (e) {
-      debugPrint('Error taking picture: $e');
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Column(
-      children: [
-        Expanded(
-          child: _capturedImage == null
-              ? FutureBuilder<void>(
-                  future: _initializeControllerFuture,
-                  builder: (context, snapshot) {
-                    if (snapshot.connectionState == ConnectionState.done) {
-                      return CameraPreview(_controller);
-                    } else {
-                      return const Center(child: CircularProgressIndicator());
-                    }
-                  },
-                )
-                : (_capturedImageBytes != null
-                  ? Image.memory(_capturedImageBytes!)
-                  : const SizedBox()),
-        ),
-        Padding(
-          padding: const EdgeInsets.all(16.0),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-            children: [
-              if (_capturedImage != null)
-                ElevatedButton.icon(
-                  onPressed: () {
-                    setState(() {
-                      _capturedImage = null;
-                      _capturedImageBytes = null;
-                    });
-                  },
-                  icon: const Icon(Icons.refresh),
-                  label: const Text('Retake'),
-                ),
-              ElevatedButton.icon(
-                onPressed: _capturedImage == null ? _takePicture : null,
-                icon: const Icon(Icons.camera),
-                label: const Text('Capture'),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: Colors.blue,
-                  foregroundColor: Colors.white,
-                ),
-              ),
-            ],
-          ),
-        ),
-      ],
-    );
-  }
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-}
-
-class LocationScreen extends StatefulWidget {
-  const LocationScreen({super.key});
-
-  @override
-  State<LocationScreen> createState() => _LocationScreenState();
-}
-
-class _LocationScreenState extends State<LocationScreen> {
-  Position? _currentPosition;
-  bool _isLoading = false;
-
-  Future<void> _getCurrentLocation() async {
-    setState(() {
-      _isLoading = true;
-    });
-
-    bool serviceEnabled = await Geolocator.isLocationServiceEnabled();
-    if (!serviceEnabled) {
-      setState(() {
-        _isLoading = false;
-      });
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Location services are disabled')),
-        );
-      }
-      return;
-    }
-
-    LocationPermission permission = await Geolocator.checkPermission();
-      if (permission == LocationPermission.denied) {
-        permission = await Geolocator.requestPermission();
-        if (permission == LocationPermission.denied) {
-          setState(() {
-            _isLoading = false;
-          });
-          if (mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(content: Text('Location permission denied')),
-            );
-          }
-          return;
-        }
-      }
-
-    try {
-      Position position = await Geolocator.getCurrentPosition(
-        locationSettings: const LocationSettings(
-          accuracy: LocationAccuracy.high,
-        ),
-      );
-      setState(() {
-        _currentPosition = position;
-        _isLoading = false;
-      });
-    } catch (e) {
-      setState(() {
-        _isLoading = false;
-      });
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Error: $e')),
-        );
-      }
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(24.0),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            const Icon(
-              Icons.location_on,
-              size: 80,
-              color: Colors.blue,
-            ),
-            const SizedBox(height: 40),
-            if (_currentPosition != null) ...[
-              Card(
-                child: Padding(
-                  padding: const EdgeInsets.all(16.0),
-                  child: Column(
-                    children: [
-                      ListTile(
-                        leading: const Icon(Icons.my_location),
-                        title: const Text('Latitude'),
-                        subtitle: Text(
-                          _currentPosition!.latitude.toStringAsFixed(6),
-                          style: const TextStyle(fontSize: 18),
-                        ),
-                      ),
-                      const Divider(),
-                      ListTile(
-                        leading: const Icon(Icons.location_searching),
-                        title: const Text('Longitude'),
-                        subtitle: Text(
-                          _currentPosition!.longitude.toStringAsFixed(6),
-                          style: const TextStyle(fontSize: 18),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ] else ...[
-              const Text(
-                'No location data available',
-                style: TextStyle(fontSize: 18),
-              ),
-            ],
-            const SizedBox(height: 40),
-            ElevatedButton.icon(
-              onPressed: _isLoading ? null : _getCurrentLocation,
-              icon: _isLoading
-                  ? const SizedBox(
-                      width: 20,
-                      height: 20,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                  : const Icon(Icons.refresh),
-              label: Text(_isLoading ? 'Getting Location...' : 'Get Location'),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: Colors.blue,
-                foregroundColor: Colors.white,
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 32,
-                  vertical: 16,
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
 class CombinedScreen extends StatefulWidget {
-  final CameraDescription camera;
+  final List<CameraDescription> cameras;
+  final String username;
   
-  const CombinedScreen({super.key, required this.camera});
+  const CombinedScreen({super.key, required this.cameras, required this.username});
 
   @override
   State<CombinedScreen> createState() => _CombinedScreenState();
@@ -458,27 +163,31 @@ class _CombinedScreenState extends State<CombinedScreen> {
   late Future<void> _initializeControllerFuture;
   XFile? _capturedImage;
   Position? _currentPosition;
+  String? _currentAddress;
+  String? _dateTimeString;
   bool _isLoading = false;
   Uint8List? _capturedImageBytes;
+  int _selectedCameraIndex = 0;
 
   @override
   void initState() {
     super.initState();
-    _initializeControllerFuture = _ensureCameraPermissionAndInit();
+    _initCamera(_selectedCameraIndex);
   }
 
-  Future<void> _ensureCameraPermissionAndInit() async {
-    final status = await Permission.camera.request();
-    if (status != PermissionStatus.granted) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Camera permission is required')),
-        );
-      }
-      return;
-    }
-    _controller = CameraController(widget.camera, ResolutionPreset.medium);
-    await _controller.initialize();
+  void _initCamera(int cameraIndex) {
+    _controller = CameraController(
+      widget.cameras[cameraIndex],
+      ResolutionPreset.medium,
+    );
+    _initializeControllerFuture = _controller.initialize();
+  }
+
+  void _toggleCamera() {
+    setState(() {
+      _selectedCameraIndex = (_selectedCameraIndex + 1) % widget.cameras.length;
+      _initCamera(_selectedCameraIndex);
+    });
   }
 
   Future<void> _takePictureWithLocation() async {
@@ -487,7 +196,7 @@ class _CombinedScreenState extends State<CombinedScreen> {
     });
 
     try {
-      // Get location first
+      // 1. Get location
       bool serviceEnabled = await Geolocator.isLocationServiceEnabled();
       if (!serviceEnabled) {
         throw Exception('Location services are disabled');
@@ -501,23 +210,65 @@ class _CombinedScreenState extends State<CombinedScreen> {
         }
       }
 
+      LocationSettings locationSettings;
+      if (Platform.isAndroid) {
+        locationSettings = AndroidSettings(
+          accuracy: LocationAccuracy.best,
+          distanceFilter: 0,
+          forceLocationManager: true,
+          intervalDuration: const Duration(seconds: 10),
+        );
+      } else {
+        locationSettings = const LocationSettings(
+          accuracy: LocationAccuracy.best,
+          distanceFilter: 0,
+        );
+      }
+
       Position position = await Geolocator.getCurrentPosition(
-        locationSettings: const LocationSettings(
-          accuracy: LocationAccuracy.high,
-        ),
+        locationSettings: locationSettings,
       );
 
-      // Take picture
+      // 2. Get Address using Nominatim
+      String address = await NominatimService.reverseGeocode(
+        position.latitude,
+        position.longitude,
+      );
+
+      // 3. Get Date & Time
+      final now = DateTime.now();
+      final formattedDate = DateFormat('yyyy-MM-dd HH:mm:ss').format(now);
+
+      // 4. Take picture
       await _initializeControllerFuture;
       final image = await _controller.takePicture();
       final bytes = await image.readAsBytes();
+
+      // 5. Save to DB
+      await DatabaseHelper.instance.insertCapture({
+        'username': widget.username,
+        'image_path': image.path,
+        'latitude': position.latitude,
+        'longitude': position.longitude,
+        'address': address,
+        'date_time': formattedDate,
+      });
 
       setState(() {
         _capturedImage = image;
         _capturedImageBytes = bytes;
         _currentPosition = position;
+        _currentAddress = address;
+        _dateTimeString = formattedDate;
         _isLoading = false;
       });
+
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Saved to Database!')),
+        );
+      }
+
     } catch (e) {
       setState(() {
         _isLoading = false;
@@ -532,110 +283,134 @@ class _CombinedScreenState extends State<CombinedScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Column(
-      children: [
-        Expanded(
-          child: _capturedImage == null
-              ? FutureBuilder<void>(
-                  future: _initializeControllerFuture,
-                  builder: (context, snapshot) {
-                    if (snapshot.connectionState == ConnectionState.done) {
-                      return CameraPreview(_controller);
-                    } else {
-                      return const Center(child: CircularProgressIndicator());
-                    }
-                  },
-                )
-              : Stack(
-                  children: [
-                    (_capturedImageBytes != null
-                      ? Image.memory(_capturedImageBytes!)
-                      : const SizedBox()),
-                    if (_currentPosition != null)
-                      Positioned(
-                        bottom: 0,
-                        left: 0,
-                        right: 0,
-                        child: Container(
-                          color: const Color.fromRGBO(0, 0, 0, 0.7),
-                          padding: const EdgeInsets.all(16),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Row(
-                                children: [
-                                  const Icon(
-                                    Icons.location_on,
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Combined Camera & Location'),
+        backgroundColor: Colors.blue,
+        foregroundColor: Colors.white,
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.list),
+            onPressed: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(builder: (context) => const DataScreen()),
+              );
+            },
+          ),
+          if (widget.cameras.length > 1)
+            IconButton(
+              icon: const Icon(Icons.cameraswitch),
+              onPressed: _capturedImage == null ? _toggleCamera : null,
+            ),
+        ],
+      ),
+      body: Column(
+        children: [
+          Expanded(
+            child: _capturedImage == null
+                ? FutureBuilder<void>(
+                    future: _initializeControllerFuture,
+                    builder: (context, snapshot) {
+                      if (snapshot.connectionState == ConnectionState.done) {
+                        return CameraPreview(_controller);
+                      } else {
+                        return const Center(child: CircularProgressIndicator());
+                      }
+                    },
+                  )
+                : Stack(
+                    children: [
+                      (_capturedImageBytes != null
+                          ? Image.memory(_capturedImageBytes!)
+                          : const SizedBox()),
+                      if (_currentPosition != null)
+                        Positioned(
+                          bottom: 0,
+                          left: 0,
+                          right: 0,
+                          child: Container(
+                            color: const Color.fromRGBO(0, 0, 0, 0.7),
+                            padding: const EdgeInsets.all(16),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const Text(
+                                  'DETAILS:',
+                                  style: TextStyle(
                                     color: Colors.white,
-                                    size: 20,
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 16,
                                   ),
-                                  const SizedBox(width: 8),
-                                  const Text(
-                                    'Photo taken at:',
-                                    style: TextStyle(
-                                      color: Colors.white,
-                                      fontWeight: FontWeight.bold,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                              const SizedBox(height: 8),
-                              Text(
-                                'Lat: ${_currentPosition!.latitude.toStringAsFixed(6)}',
-                                style: const TextStyle(color: Colors.white),
-                              ),
-                              Text(
-                                'Long: ${_currentPosition!.longitude.toStringAsFixed(6)}',
-                                style: const TextStyle(color: Colors.white),
-                              ),
-                            ],
+                                ),
+                                const SizedBox(height: 8),
+                                Text(
+                                  'Lat: ${_currentPosition!.latitude.toStringAsFixed(6)}',
+                                  style: const TextStyle(color: Colors.white),
+                                ),
+                                Text(
+                                  'Long: ${_currentPosition!.longitude.toStringAsFixed(6)}',
+                                  style: const TextStyle(color: Colors.white),
+                                ),
+                                Text(
+                                  'Place: $_currentAddress',
+                                  style: const TextStyle(color: Colors.white),
+                                ),
+                                Text(
+                                  'Time: $_dateTimeString',
+                                  style: const TextStyle(color: Colors.white),
+                                ),
+                              ],
+                            ),
                           ),
                         ),
-                      ),
-                  ],
-                ),
-        ),
-        Padding(
-          padding: const EdgeInsets.all(16.0),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-            children: [
-              if (_capturedImage != null)
-                ElevatedButton.icon(
-                    onPressed: () {
-                    setState(() {
-                      _capturedImage = null;
-                      _capturedImageBytes = null;
-                      _currentPosition = null;
-                    });
-                  },
-                  icon: const Icon(Icons.refresh),
-                  label: const Text('Retake'),
-                ),
-              ElevatedButton.icon(
-                onPressed: _capturedImage == null && !_isLoading
-                    ? _takePictureWithLocation
-                    : null,
-                icon: _isLoading
-                    ? const SizedBox(
-                        width: 20,
-                        height: 20,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          color: Colors.white,
-                        ),
-                      )
-                    : const Icon(Icons.camera),
-                label: Text(_isLoading ? 'Capturing...' : 'Capture with Location'),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: Colors.blue,
-                  foregroundColor: Colors.white,
-                ),
-              ),
-            ],
+                    ],
+                  ),
           ),
-        ),
-      ],
+          Padding(
+            padding: const EdgeInsets.all(16.0),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+              children: [
+                if (_capturedImage != null)
+                  ElevatedButton.icon(
+                    onPressed: () {
+                      setState(() {
+                        _capturedImage = null;
+                        _capturedImageBytes = null;
+                        _currentPosition = null;
+                        _currentAddress = null;
+                        _dateTimeString = null;
+                      });
+                    },
+                    icon: const Icon(Icons.refresh),
+                    label: const Text('Retake'),
+                  ),
+                ElevatedButton.icon(
+                  onPressed: _capturedImage == null && !_isLoading
+                      ? _takePictureWithLocation
+                      : null,
+                  icon: _isLoading
+                      ? const SizedBox(
+                          width: 20,
+                          height: 20,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: Colors.white,
+                          ),
+                        )
+                      : const Icon(Icons.camera),
+                  label: Text(_isLoading ? 'Capturing...' : 'Capture'),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: Colors.blue,
+                    foregroundColor: Colors.white,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -643,5 +418,78 @@ class _CombinedScreenState extends State<CombinedScreen> {
   void dispose() {
     _controller.dispose();
     super.dispose();
+  }
+}
+
+class DataScreen extends StatefulWidget {
+  const DataScreen({super.key});
+
+  @override
+  State<DataScreen> createState() => _DataScreenState();
+}
+
+class _DataScreenState extends State<DataScreen> {
+  late Future<List<Map<String, dynamic>>> _capturesFuture;
+
+  @override
+  void initState() {
+    super.initState();
+    _capturesFuture = DatabaseHelper.instance.queryAllCaptures();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Saved Captures'),
+        backgroundColor: Colors.blue,
+        foregroundColor: Colors.white,
+      ),
+      body: FutureBuilder<List<Map<String, dynamic>>>(
+        future: _capturesFuture,
+        builder: (context, snapshot) {
+          if (snapshot.connectionState == ConnectionState.waiting) {
+            return const Center(child: CircularProgressIndicator());
+          } else if (snapshot.hasError) {
+            return Center(child: Text('Error: ${snapshot.error}'));
+          } else if (!snapshot.hasData || snapshot.data!.isEmpty) {
+            return const Center(child: Text('No captures found'));
+          }
+
+          final captures = snapshot.data!;
+
+          return ListView.builder(
+            itemCount: captures.length,
+            itemBuilder: (context, index) {
+              final capture = captures[index];
+              return Card(
+                margin: const EdgeInsets.all(8.0),
+                child: ListTile(
+                  leading: SizedBox(
+                    width: 50,
+                    height: 50,
+                    child: Image.file(
+                      File(capture['image_path']),
+                      fit: BoxFit.cover,
+                      errorBuilder: (ctx, err, stack) => const Icon(Icons.broken_image),
+                    ),
+                  ),
+                  title: Text(capture['username'] ?? 'Unknown User'),
+                  subtitle: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(capture['address'] ?? 'Unknown Location'),
+                      Text(capture['date_time'] ?? ''),
+                      Text('Lat: ${capture['latitude']}, Long: ${capture['longitude']}'),
+                    ],
+                  ),
+                  isThreeLine: true,
+                ),
+              );
+            },
+          );
+        },
+      ),
+    );
   }
 }
